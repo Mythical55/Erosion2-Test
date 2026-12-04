@@ -1,0 +1,107 @@
+name: Build NOXERRA IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build NOXERRA V15
+    runs-on: macos-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract NOXERRA source
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          archives=(NOXERRA*.zip)
+
+          if (( ${#archives[@]} != 1 )); then
+            echo "ERROR: Keep exactly one NOXERRA ZIP in the repository."
+            exit 1
+          fi
+
+          source_dir="$RUNNER_TEMP/noxerra-src"
+          mkdir -p "$source_dir"
+
+          unzip -tq "${archives[0]}"
+          unzip -q "${archives[0]}" -d "$source_dir"
+
+          project_file="$(find "$source_dir" -type f \
+            -path '*/Erosion.xcodeproj/project.pbxproj' -print -quit)"
+
+          if [[ -z "$project_file" ]]; then
+            echo "ERROR: Xcode project not found."
+            exit 1
+          fi
+
+          app_dir="$(dirname "$(dirname "$project_file")")"
+          echo "APPDIR=$app_dir" >> "$GITHUB_ENV"
+
+      - name: Show Xcode version
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      - name: Build NOXERRA
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          xcodebuild \
+            -project "$APPDIR/Erosion.xcodeproj" \
+            -scheme Erosion \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY='' \
+            clean build \
+            2>&1 | tee "$GITHUB_WORKSPACE/NOXERRA-build.log"
+
+      - name: Package IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          app="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/Erosion.app"
+
+          if [[ ! -d "$app" ]]; then
+            echo "ERROR: Compiled application not found."
+            exit 1
+          fi
+
+          package="$RUNNER_TEMP/NOXERRA-package"
+          mkdir -p "$package/Payload"
+
+          ditto "$app" "$package/Payload/Erosion.app"
+
+          cd "$package"
+          zip -qry "$GITHUB_WORKSPACE/NOXERRA-V15-Obsidian.ipa" Payload
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: NOXERRA-V15-Obsidian
+          path: NOXERRA-V15-Obsidian.ipa
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: NOXERRA-Build-Logs
+          path: NOXERRA-build.log
+          if-no-files-found: warn
